@@ -1,0 +1,72 @@
+x-ros: &ros
+  build: .
+  image: va/primeira-app:latest
+  network_mode: host
+  ipc: host
+  stop_signal: SIGINT
+  environment:
+    - ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-42}
+    - RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+  volumes:
+    - ./data:/data:ro
+    - ./data_test:/data_test:ro
+    - ./src:/ws/src
+    - ./models:/ws/models:ro
+
+services:
+  gravador:
+    <<: *ros
+    profiles: [gravar]
+    command: >
+      bash -c 'exec ros2 bag record -s mcap
+      -o /data/g00_velodyne_$$(date +%Y%m%d_%H%M%S)_teste
+      /scan /tf /tf_static
+      /velodyne_points /velodyne_packets
+      /image_raw /camera_info /diagnostics'
+
+  foxglove:
+    <<: *ros
+    profiles: [foxglove]
+    command: ros2 launch foxglove_bridge foxglove_bridge_launch.xml port:=8765
+
+  velodyne_driver:
+    <<: *ros
+    profiles: [velodyne]
+    command: ros2 launch velodyne_driver velodyne_driver_node-VLP16-launch.py device_ip:=192.168.1.201 port:=2368
+
+  velodyne_transform:
+    <<: *ros
+    profiles: [velodyne]
+    command: ros2 launch velodyne_pointcloud velodyne_transform_node-VLP16-launch.py
+
+  velodyne_tf:
+    <<: *ros
+    profiles: [velodyne]
+    command: ros2 run tf2_ros static_transform_publisher --x 0 --y 0 --z 1.60 --roll 0 --pitch 0 --yaw 0 --frame-id base_link --child-frame-id velodyne
+
+
+  camera:
+    <<: *ros
+    profiles: [camera]
+    devices:
+      - /dev/video0:/dev/video0
+    command: >
+      ros2 run v4l2_camera v4l2_camera_node
+      --ros-args
+      -p video_device:=/dev/video0
+      -p image_size:="[640,480]"
+      -p camera_frame_id:=camera_link
+  
+  rviz:
+    <<: *ros
+    profiles: [rviz]
+    environment:
+      - ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-42}
+      - RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+      - DISPLAY=${DISPLAY}
+      - QT_X11_NO_MITSHM=1
+    volumes:
+      - /tmp/.X11-unix:/tmp/.X11-unix:rw
+      - ./RVIZ_VELODYNE_VA.rviz:/ws/RVIZ_VELODYNE_VA.rviz:ro
+      - ./models:/ws/models:ro
+    command: rviz2

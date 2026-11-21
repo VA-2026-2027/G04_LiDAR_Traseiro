@@ -1,0 +1,94 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="atlascar2_visual">
+  <!--
+    Modelo visual ROS 2 do AtlasCar2 + VLP-16.
+    Fontes: lardemua/atlascar2 (atlascar2.urdf.xacro,
+    atlascar2_model_macro.urdf.xacro, atlascar2_ackermann_VLP.urdf.xacro,
+    atlascar2_calibration/urdf/optimized.urdf.xacro).
+  -->
+
+  <!-- Ajustes visuais para o ficheiro mitsubishi_miev.dae (origem da mesh
+       no repositório: -0.9 0 0; origem da joint: yaw pi/2).
+       Estes valores podem necessitar de ajuste conforme a mesh e o RViz. -->
+  <xacro:property name="wheel_radius" value="0.285"/>
+  <xacro:property name="rear_axle_x" value="-1.2375"/>
+
+  <link name="base_link"/>
+  <link name="base_footprint"/>
+
+  <!-- Fonte: atlascar2_description/urdf/atlascar2.urdf.xacro -->
+  <!-- Atenção há ficheiros que consideram 0.285 m -->
+  <joint name="base_link_to_base_footprint" type="fixed">
+    <parent link="base_link"/>
+    <child link="base_footprint"/>
+    <origin xyz="0 0 -0.305" rpy="0 0 0"/>
+  </joint>
+
+  <!-- Centro virtual do eixo traseiro. x=-length/2+axel_offset_x
+       = -3.475/2+0.5=-1.2375 m (fonte: Ackermann).
+       O centro das rodas esta ao nivel de base_link na versao calibrada. -->
+  <link name="rear_axle"/>
+  <joint name="base_link_to_rear_axle" type="fixed">
+    <parent link="base_link"/>
+    <child link="rear_axle"/>
+    <origin xyz="${rear_axle_x} 0 0" rpy="0 0 0"/>
+  </joint>
+
+  <!-- Carroceria: mesma origem visual e yaw de atlascar2_description,
+       usando o caminho montado em /models no container RViz. -->
+  <link name="model">
+    <visual>
+      <origin xyz="-0.9 -1.7375 0" rpy="0 0 0 "/> 
+      <geometry>
+        <mesh filename="file:///ws/models/meshes/mitsubishi_miev.dae"/>
+      </geometry>
+    </visual>
+  </link>
+  <joint name="base_footprint_to_model" type="fixed">
+    <parent link="base_footprint"/>
+    <child link="model"/>
+    <origin xyz="0 0 0" rpy="0 0 ${pi/2}"/>
+  </joint>
+
+  <!-- Modelo visual do VLP-16. -->
+  <xacro:property name="lidar_x" value="-1.12"/>
+  <xacro:property name="lidar_y" value="0.45"/>
+  <xacro:property name="lidar_z" value="1.45"/>
+  <xacro:property name="lidar_roll" value="-0.262"/>
+  <xacro:property name="lidar_pitch" value="-0.027"/>
+  <xacro:property name="lidar_yaw" value="${pi/2 + pi/14}"/>
+
+  <link name="velodyne">
+
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 ${pi/2}"/>
+      <geometry>
+        <mesh filename="file:///ws/models/meshes/VLP16_base_1.dae"/>
+      </geometry>
+    </visual>
+
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 ${pi/2}"/>
+      <geometry>
+        <mesh filename="file:///ws/models/meshes/VLP16_base_2.dae"/>
+      </geometry>
+    </visual>
+
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 ${pi/2}"/>
+      <geometry>
+        <mesh filename="file:///ws/models/meshes/VLP16_scan.dae"/>
+      </geometry>
+    </visual>
+
+  </link>
+
+  <joint name="base_link_to_velodyne" type="fixed">
+    <parent link="base_link"/>
+    <child link="velodyne"/>
+
+    <origin xyz="${lidar_x} ${lidar_y} ${lidar_z}"
+            rpy="${lidar_roll} ${lidar_pitch} ${lidar_yaw}"/>
+  </joint>
+
+</robot>
