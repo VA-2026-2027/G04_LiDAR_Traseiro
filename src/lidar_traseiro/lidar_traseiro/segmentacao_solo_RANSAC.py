@@ -19,7 +19,7 @@ class SegmentacaoSolo(Node):
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
 
-        self.referencial = 'velodyne_nivelado'
+        self.referencial = 'base_footprint'
 
         self.publicador_solo = self.create_publisher(
             PointCloud2, '/percecao/solo', 10
@@ -159,7 +159,7 @@ class SegmentacaoSolo(Node):
             transformacao = self.tf_buffer.lookup_transform(
                 self.referencial,
                 msg.header.frame_id,
-                Time()
+                rclpy.time.Time.from_msg(msg.header.stamp)
             )
         except TransformException as erro:
             if not self.avisou_tf:

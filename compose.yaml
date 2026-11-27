@@ -11,7 +11,7 @@ x-ros: &ros
     - ./data:/data:ro
     - ./data_test:/data_test:ro
     - ./src:/ws/src
-    - ./models:/ws/models:ro
+    - ./models:/ws/models:rw
 
 services:
   gravador:
@@ -42,7 +42,7 @@ services:
   velodyne_tf:
     <<: *ros
     profiles: [velodyne]
-    command: ros2 run tf2_ros static_transform_publisher --x 0 --y 0 --z 1.60 --roll 0 --pitch 0 --yaw 0 --frame-id base_link --child-frame-id velodyne
+    command: ros2 run tf2_ros static_transform_publisher --x 0 --y 0 --z 0 --roll 0 --pitch 0 --yaw 0 --frame-id base_link --child-frame-id velodyne
 
 
   camera:
@@ -67,6 +67,6 @@ services:
       - QT_X11_NO_MITSHM=1
     volumes:
       - /tmp/.X11-unix:/tmp/.X11-unix:rw
-      - ./RVIZ_VELODYNE_VA.rviz:/ws/RVIZ_VELODYNE_VA.rviz:ro
+      - ./rviz:/ws/rviz:rw
       - ./models:/ws/models:ro
     command: rviz2
