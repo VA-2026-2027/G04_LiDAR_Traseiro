@@ -1,21 +1,20 @@
+# Visualização e perceção LiDAR do ATLASCAR2
 
-# Visualização do ATLASCAR2 e dos dados Velodyne
+Este procedimento permite visualizar o modelo 3D do ATLASCAR2, reproduzir os dados LiDAR gravados num ficheiro MCAP, segmentar a estrada e o solo, detetar obstáculos e classificar peões e veículos, utilizando Docker, ROS 2 Jazzy e RViz2.
 
-Este procedimento permite visualizar o modelo 3D do ATLASCAR2 e reproduzir os dados LiDAR gravados num ficheiro MCAP, utilizando Docker, ROS 2 Jazzy e RViz2.
-
-**Antes de começar**, abrir um terminal e entrar na pasta do projeto:
+**Antes de começar**, entrar na pasta do projeto:
 
 ```bash
 cd ~/VA_TP1_DOCKER
 ```
 
-> **Importante:** executar cada comando num terminal diferente e manter os terminais abertos enquanto a visualização estiver em funcionamento.
+> **Importante:** executar cada comando num terminal diferente, a partir da pasta do projeto, e manter os terminais abertos durante a execução.
 
 ## 1. Carregar o modelo 3D do ATLASCAR2
 
 **Terminal 1**
 
-Este comando processa o ficheiro Xacro e inicia o `robot_state_publisher`, responsável por disponibilizar o modelo do veículo e as suas transformações TF.
+Processar o ficheiro Xacro e iniciar o `robot_state_publisher`, responsável pelo modelo do veículo e pelas transformações TF.
 
 ```bash
 docker compose run --rm --no-deps velodyne_driver \
@@ -35,8 +34,6 @@ docker compose run --rm --no-deps velodyne_driver \
   '
 ```
 
-**Resultado esperado:** o modelo do ATLASCAR2 e os referenciais definidos no Xacro ficam disponíveis no ROS 2.
-
 ## 2. Abrir o RViz2
 
 **Terminal 2**
@@ -45,18 +42,56 @@ Iniciar o RViz2 com a configuração previamente guardada:
 
 ```bash
 docker compose run --rm --no-deps rviz \
-  rviz2 -d /ws/RVIZ_VELODYNE_VA.rviz
+  rviz2 -d /ws/rviz/RVIZ_VELODYNE_VA.rviz \
+  --ros-args -p use_sim_time:=true
 ```
 
-O RViz deverá apresentar o modelo 3D do ATLASCAR2 e os elementos configurados, como a grelha, os eixos e os referenciais TF.
-
-A nuvem de pontos só aparecerá depois de iniciares a reprodução da gravação.
-
-## 3. Reproduzir os dados LiDAR
+## 3. Iniciar a segmentação da estrada, do solo e dos obstáculos
 
 **Terminal 3**
 
-Reproduzir a gravação MCAP:
+```bash
+docker compose run --rm --no-deps velodyne_driver \
+  python3 /ws/src/lidar_traseiro/lidar_traseiro/segmentacao_solo_obst.py \
+  --ros-args \
+  -p use_sim_time:=true \
+  -p continuidade_por_anel:=true
+```
+
+Este nó realiza o pré-processamento da nuvem de pontos, a remoção dos pontos do próprio veículo, a estimação da superfície da estrada e a separação do solo e dos obstáculos.
+
+A continuidade por anel permanece ativa para melhorar a distinção entre a estrada e o passeio.
+
+| Tópico | Descrição |
+|---|---|
+| `/percecao/nuvem_filtrada` | Nuvem após pré-processamento |
+| `/percecao/estrada` | Pontos da estrada |
+| `/percecao/solo` | Pontos do solo |
+| `/percecao/obstaculos` | Pontos dos obstáculos |
+
+## 4. Iniciar a classificação de peões e veículos
+
+**Terminal 4**
+
+```bash
+docker compose run --rm --no-deps velodyne_driver \
+  python3 /ws/src/lidar_traseiro/lidar_traseiro/classificacao_objetos.py \
+  --ros-args \
+  -p use_sim_time:=true \
+```
+
+Este nó recebe os obstáculos, aplica Voxel Grid, realiza o agrupamento euclidiano e classifica os objetos com base nas suas dimensões geométricas.
+
+| Tópico | Descrição |
+|---|---|
+| `/percecao/classificacao_markers` | Caixas delimitadoras e etiquetas |
+| `/percecao/classificacao` | Informação dos objetos em formato JSON |
+
+As caixas vermelhas representam peões e as caixas azuis representam veículos.
+
+## 5. Reproduzir os dados LiDAR
+
+**Terminal 5**
 
 ```bash
 docker compose run --rm --no-deps velodyne_driver \
@@ -64,40 +99,100 @@ docker compose run --rm --no-deps velodyne_driver \
   --topics /velodyne_points \
   --clock \
   --loop \
-  --rate 0.5
+  --rate 1.0
 ```
 
-### Significado das opções
+Alternativamente, utilizar a segunda gravação:
+
+```bash
+docker compose run --rm --no-deps velodyne_driver \
+  ros2 bag play /data/g00_velodyne_20261119_113314_teste \
+  --topics /velodyne_points \
+  --clock \
+  --loop \
+  --rate 1.0
+```
 
 | Opção | Função |
 |---|---|
 | `--topics /velodyne_points` | Reproduz apenas a nuvem de pontos Velodyne |
-| `--clock` | Publica o tempo simulado da gravação |
-| `--loop` | Reinicia a reprodução quando chega ao fim |
-| `--rate 0.5` | Reproduz os dados a metade da velocidade original |
+| `--clock` | Publica o tempo simulado |
+| `--loop` | Reinicia automaticamente a reprodução |
+| `--rate 1.0` | Velocidade original |
+| `--rate 0.5` | Metade da velocidade original |
 
-## 4. Verificar a visualização
-
-No RViz2, confirmar:
+## 6. Verificar a visualização no RViz2
 
 | Elemento | Configuração |
 |---|---|
-| Fixed Frame | `base_link` |
+| Fixed Frame | `base_footprint` |
 | RobotModel | `/robot_description` |
-| PointCloud2 | `/velodyne_points` |
 | Grid | `base_footprint` |
 | TF | Ativo |
+| Frame Rate | 15 FPS |
 
-O resultado esperado é visualizar o ATLASCAR2 juntamente com os pontos LiDAR, transformados para o referencial do veículo.
+### Displays disponíveis
 
-**Atenção:** o `robot_state_publisher` já publica a transformação `base_link → velodyne`. Não iniciar simultaneamente outro publicador da mesma transformação, como o serviço `velodyne_tf`.
+| Tipo | Tópico | Cor sugerida |
+|---|---|---|
+| PointCloud2 | `/velodyne_points` | Branco |
+| PointCloud2 | `/percecao/nuvem_filtrada` | Cinzento |
+| PointCloud2 | `/percecao/estrada` | Verde |
+| PointCloud2 | `/percecao/solo` | Castanho |
+| PointCloud2 | `/percecao/obstaculos` | Vermelho |
+| MarkerArray | `/percecao/classificacao_markers` | Automática |
 
-## 5. Terminar a execução
+Para melhorar o desempenho, manter ativos apenas os displays necessários.
 
-Para parar a reprodução, o RViz2 ou o `robot_state_publisher`, utilizar:
+**Atenção:** não iniciar o serviço `velodyne_tf`, uma vez que o `robot_state_publisher` já publica a transformação entre o veículo e o Velodyne.
 
-```text
-Ctrl + C
+## 7. Verificar o desempenho
+
+Num terminal do computador anfitrião:
+
+```bash
+docker stats
 ```
 
-no respetivo terminal.
+O nó de classificação apresenta automaticamente estatísticas de processamento a cada 100 frames.
+
+Considerando a frequência aproximada de 20 Hz da gravação, pretende-se manter o tempo de processamento de cada nó abaixo dos 50 ms por frame.
+
+## 8. Arquitetura do sistema
+
+```text
+              Gravação MCAP
+                    │
+                    ▼
+            /velodyne_points
+                    │
+                    ▼
+        segmentacao_solo_obst.py
+                    │
+         ┌──────────┼──────────┐
+         ▼          ▼          ▼
+      Estrada      Solo    Obstáculos
+                               │
+                               ▼
+                  classificacao_objetos.py
+                               │
+                        ┌──────┴──────┐
+                        ▼             ▼
+                      Peões        Veículos
+                        │             │
+                        └──────┬──────┘
+                               ▼
+                             RViz2
+```
+
+A classificação é realizada frame a frame, sem recurso a odometria ou seguimento temporal de objetos. A deteção depende das dimensões observadas pelo LiDAR, podendo ocorrer falsos positivos ou falhas de classificação.
+
+## 9. Terminar a execução
+
+Para terminar a execução, utilizar `Ctrl + C` nos respetivos terminais.
+
+Caso existam containers residuais:
+
+```bash
+docker compose down --remove-orphans
+```
