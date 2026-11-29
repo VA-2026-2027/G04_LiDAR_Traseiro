@@ -16,10 +16,8 @@ description='Percecao 3D traseira com Velodyne VLP-16',
 license='MIT',
 entry_points={
     'console_scripts': [
-        'segmentacao_solo_v3 = lidar_traseiro.segmentacao_solo_v3:main',
-        'segmentacao_solo_QUAD = lidar_traseiro.segmentacao_solo_QUAD:main',
-        'segmentacao_solo_RANSAC = lidar_traseiro.segmentacao_solo_RANSAC:main',
-
+        'segmentacao_solo_obst = lidar_traseiro.segmentacao_solo_obst:main',
+        'classificacao_objetos = lidar_traseiro.classificacao_objetos:main',
     ],
 },
 )

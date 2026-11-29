@@ -9,7 +9,6 @@ x-ros: &ros
     - RMW_IMPLEMENTATION=rmw_fastrtps_cpp
   volumes:
     - ./data:/data:ro
-    - ./data_test:/data_test:ro
     - ./src:/ws/src
     - ./models:/ws/models:rw
 
@@ -65,8 +64,10 @@ services:
       - RMW_IMPLEMENTATION=rmw_fastrtps_cpp
       - DISPLAY=${DISPLAY}
       - QT_X11_NO_MITSHM=1
+      - XAUTHORITY=/tmp/.docker.xauth
     volumes:
       - /tmp/.X11-unix:/tmp/.X11-unix:rw
+      - ${XAUTHORITY}:/tmp/.docker.xauth:ro
       - ./rviz:/ws/rviz:rw
       - ./models:/ws/models:ro
     command: rviz2
