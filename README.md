@@ -213,13 +213,13 @@ docker compose --profile velodyne build
 Correr com a gravação por defeito:
 
 ```bash
-bash correr.sh
+bash run.sh
 ```
 
 Correr com outra gravação (caminho dentro do container, em `/data`):
 
 ```bash
-bash correr.sh /data/g00_velodyne_20261119_113314_teste
+bash run.sh /data/g00_velodyne_20261119_113314_teste
 ```
 
 Os parâmetros dos nós estão em `src/lidar_traseiro/lidar_traseiro/params.yaml` e em `src/lidar_traseiro/launch/percecao.launch.py`.
