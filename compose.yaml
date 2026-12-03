@@ -1,6 +1,6 @@
 x-ros: &ros
   build: .
-  image: va/primeira-app:latest
+  image: va/atlascar2-percecao:latest
   network_mode: host
   ipc: host
   stop_signal: SIGINT
@@ -20,7 +20,7 @@ services:
       bash -c 'exec ros2 bag record -s mcap
       -o /data/g00_velodyne_$$(date +%Y%m%d_%H%M%S)_teste
       /scan /tf /tf_static
-      /velodyne_points /velodyne_packets
+      /velodyne_points /velodyne_packets  
       /image_raw /camera_info /diagnostics'
 
   foxglove:

@@ -1,4 +1,4 @@
-/data
-
-__pycache__/
-*.pyc
+data
+data_test
+.git
+**/__pycache__

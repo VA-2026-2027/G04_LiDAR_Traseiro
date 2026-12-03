@@ -203,11 +203,11 @@ docker compose down --remove-orphans
 
 Alternativa aos passos 1 a 5: arranca o modelo, o RViz2, a segmentação, a classificação e a reprodução da gravação com um único comando.
 
-Requisitos: Docker, Docker Compose e ambiente gráfico X11 (`xhost`). As gravações têm de estar na pasta `data/` do projeto. Na primeira vez, construir a imagem:S
+Requisitos: Docker, Docker Compose e ambiente gráfico X11 (`xhost`). As gravações têm de estar na pasta `data/` do projeto. Na primeira vez, construir a imagem:
 
 ```bash
 cd ~/VA_TP1_DOCKER
-docker compose build
+docker compose --profile velodyne build
 ```
 
 Correr com a gravação por defeito:

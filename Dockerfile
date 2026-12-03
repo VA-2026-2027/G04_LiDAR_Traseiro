@@ -1,5 +1,4 @@
 # Primeira app de Veículos Autónomos (ROS 2 Jazzy)
-# Quando a imagem base dos docentes estiver publicada, basta trocar o BASE_IMAGE:
 # docker compose build --build-arg BASE_IMAGE=<imagem-base-do-repositorio-comum>
 
 ARG BASE_IMAGE=ros:jazzy-ros-base
@@ -25,20 +24,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ros-jazzy-std-msgs \
     ros-jazzy-geometry-msgs \
     ros-jazzy-sensor-msgs-py \
+    ros-jazzy-visualization-msgs \
     python3-numpy \
-    python3-sklearn \
-    python3-pip \
-    python3-venv \
+    python3-scipy \
     v4l-utils \
     && rm -rf /var/lib/apt/lists/*
 
-# Ambiente virtual Python com acesso às bibliotecas ROS 2
-RUN python3 -m venv --system-site-packages /opt/venv
-
-# Instalação do Open3D para odometria LiDAR
-RUN /opt/venv/bin/python -m pip install --no-cache-dir \
-    "numpy<2" \
-    open3d
 
 # Workspace ROS 2 com o(s) pacote(s) do grupo
 WORKDIR /ws
