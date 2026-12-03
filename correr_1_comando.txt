@@ -1,7 +1,0 @@
-
-
-./correr.sh
-
-gravaçao diferente
-
-./correr.sh /data/g00_velodyne_20261119_113314_teste
