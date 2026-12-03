@@ -1,361 +1,277 @@
-import numpy as np
+"""Segmentação de ESTRADA, SOLO e OBSTÁCULOS a partir de um Velodyne.
 
+Saídas (todas em base_footprint):
+  /percecao/estrada         só a estrada (troço contínuo que contém o eixo do veículo)
+  /percecao/solo            todo o terreno: estrada + passeio + o que está a cota baixa
+  /percecao/obstaculos      tudo o que não é solo
+  /percecao/nuvem_filtrada  nuvem depois de distância mínima + exclusão do veículo + ROI (debug)
+
+Parâmetros: ver params.yaml (secção segmentacao_solo).
+
+Pipeline (baseado em segmentacao_solo_v3 / QUAD):
+  1. Pré-processamento: pontos inválidos/próximos, TF, exclusão do veículo, ROI.
+  2. Superfície da estrada: RANSAC de plano no corredor central, refinado por
+     mínimos quadrados e, opcionalmente, quádrica (com travão se divergir do plano).
+  3. dz = altura acima da superfície. Estrada: dz pequeno. Solo: janela mais larga
+     (apanha o passeio a ~10-15 cm).
+  4. Por anel, a estrada é o troço contínuo de candidatos que contém o eixo do veículo.
+"""
+import numpy as np
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from rclpy.time import Time
-
-from std_msgs.msg import Header
+from scipy.spatial.transform import Rotation
 from sensor_msgs.msg import PointCloud2
 from sensor_msgs_py import point_cloud2
+from std_msgs.msg import Header
+from tf2_ros import Buffer, TransformException, TransformListener
 
-from tf2_ros import Buffer, TransformListener, TransformException
+REFERENCIAL = 'base_footprint'
+SAIDAS = ('estrada', 'solo', 'obstaculos', 'nuvem_filtrada')
 
 
+# ----------------------------------------------------------------------
+# Geometria
+# ----------------------------------------------------------------------
+def base_quadrica(x, y, alcance):
+    """z = c0 + c1 x + c2 y + c3 x² + c4 y² + c5 xy (coordenadas normalizadas)."""
+    xn, yn = x / alcance, y / alcance
+    return np.column_stack([np.ones_like(xn), xn, yn, xn * xn, yn * yn, xn * yn])
+
+
+def dentro_alcance(pts, alcance):
+    return (np.abs(pts[:, 0]) < alcance) & (np.abs(pts[:, 1]) < alcance)
+
+
+def dentro_caixa(pts, p, prefixo=''):
+    """Máscara dos pontos dentro da caixa p['<prefixo>{x,y,z}_{min,max}']."""
+    m = np.ones(len(pts), dtype=bool)
+    for i, eixo in enumerate('xyz'):
+        m &= (pts[:, i] > p[f'{prefixo}{eixo}_min']) & (pts[:, i] < p[f'{prefixo}{eixo}_max'])
+    return m
+
+
+def anel_por_elevacao(pts, passo):
+    elevacao = np.degrees(np.arctan2(pts[:, 2], np.hypot(pts[:, 0], pts[:, 1])))
+    return np.round(elevacao / passo).astype(np.int32)
+
+
+# ----------------------------------------------------------------------
+# Superfície da estrada
+# ----------------------------------------------------------------------
+def ransac_plano(corredor, alcance, p, rng):
+    """Plano z = c0 + c1 xn + c2 yn. Devolve 6 coeficientes (quádricos a 0) ou None."""
+    A = base_quadrica(corredor[:, 0], corredor[:, 1], alcance)[:, :3]
+    z = corredor[:, 2]
+    declive_max = p['inclinacao_max'] * alcance  # coef em unidades normalizadas
+    melhor, melhor_n = None, 0
+
+    for _ in range(int(p['ransac_iter'])):
+        i = rng.choice(len(z), 3, replace=False)
+        try:
+            c = np.linalg.solve(A[i], z[i])
+        except np.linalg.LinAlgError:
+            continue
+        if np.abs(c[1:]).max() > declive_max:
+            continue
+        sel = np.abs(z - A @ c) < p['ransac_tol']
+        k = int(np.count_nonzero(sel))
+        if k > melhor_n:
+            melhor, melhor_n = sel, k
+
+    if melhor is None or melhor_n < 30:
+        return None
+    coef3 = np.linalg.lstsq(A[melhor], z[melhor], rcond=None)[0]
+    return np.concatenate([coef3, np.zeros(3)])
+
+
+def refinar_quadrica(pr, plano, alcance, p):
+    """Refina o plano para quádrica; volta ao plano se falhar ou se extrapolar."""
+    D = base_quadrica(pr[:, 0], pr[:, 1], alcance)
+    reg = np.diag([0.0, 0.0, 0.0, 1.0, 1.0, 1.0])
+    c6 = plano
+    for _ in range(3):
+        sel = np.abs(pr[:, 2] - D @ c6) < 0.05
+        m = int(np.count_nonzero(sel))
+        if m < 100:
+            return plano
+        Ds = D[sel]
+        try:
+            c6 = np.linalg.solve(Ds.T @ Ds + 1e-3 * m * reg, Ds.T @ pr[sel, 2])
+        except np.linalg.LinAlgError:
+            return plano
+
+    # A quádrica não pode afastar-se muito do plano nos pontos que a suportam.
+    desvio = np.abs(D[sel] @ (c6 - plano)).max()
+    return plano if desvio > p['desvio_quadrica_max'] else c6
+
+
+def ajustar_superficie(pts, p, rng):
+    alcance = p['alcance']
+    pr = pts[dentro_alcance(pts, alcance) & (np.abs(pts[:, 2]) < p['z_candidatos'])]
+    corredor = pr[np.abs(pr[:, 1]) < p['semente_y_max']]  # o veículo está na estrada
+    if len(corredor) < 50:
+        return None
+    plano = ransac_plano(corredor, alcance, p, rng)
+    if plano is None or not p['usar_quadrica']:
+        return plano
+    return refinar_quadrica(pr, plano, alcance, p)
+
+
+# ----------------------------------------------------------------------
+# Estrada = troço contínuo por anel que contém o eixo do veículo
+# ----------------------------------------------------------------------
+def estrada_por_anel(pts, anel, candidato, centro, p):
+    mascara = np.zeros(len(pts), dtype=bool)
+    dx, dy = pts[:, 0] - centro[0], pts[:, 1] - centro[1]
+    angulo = np.arctan2(dy, np.abs(dx))
+
+    for r in np.unique(anel):
+        for lado in (dx > 0, dx <= 0):  # à frente / atrás do veículo
+            idx = np.flatnonzero((anel == r) & lado)
+            if len(idx) < 5:
+                continue
+            idx = idx[candidato[idx]]
+            if len(idx) < 5:
+                continue
+            idx = idx[np.argsort(angulo[idx])]
+
+            salto = np.linalg.norm(np.diff(pts[idx, :2], axis=0), axis=1)
+            troco = np.concatenate(([0], np.cumsum(salto > p['lacuna_max'])))
+
+            y_eixo = np.abs(pts[idx, 1])
+            k = int(np.argmin(y_eixo))
+            if y_eixo[k] <= p['semente_y_max']:
+                mascara[idx[troco == troco[k]]] = True
+    return mascara
+
+
+def segmentar(pts, anel, coef, p, centro):
+    """Devolve (mascara_estrada, mascara_solo)."""
+    if coef is None:
+        vazia = np.zeros(len(pts), dtype=bool)
+        return vazia, vazia
+    alcance = p['alcance']
+    dz = pts[:, 2] - base_quadrica(pts[:, 0], pts[:, 1], alcance) @ coef
+    acima_do_limite = dentro_alcance(pts, alcance) & (dz > -p['dz_abaixo'])
+
+    candidatos = acima_do_limite & (dz < p['dz_acima'])
+    estrada = (estrada_por_anel(pts, anel, candidatos, centro, p)
+               if p['continuidade_por_anel'] else candidatos)
+    solo = (acima_do_limite & (dz < p['dz_solo_acima'])) | estrada
+    return estrada, solo
+
+
+# ----------------------------------------------------------------------
+# Nó
+# ----------------------------------------------------------------------
 class SegmentacaoSolo(Node):
-    """
-    Segmentação de ESTRADA, SOLO e OBSTÁCULOS a partir de um Velodyne.
-
-    Saídas (todas em base_footprint):
-      /percecao/estrada      só a estrada (troço contínuo que contém o eixo do veículo)
-      /percecao/solo         todo o terreno: estrada + passeio + o que está a cota baixa
-      /percecao/obstaculos   tudo o que não é solo
-      /percecao/nuvem_filtrada  nuvem depois de distância mínima + ROI (debug)
-
-    Pipeline (baseado em segmentacao_solo_v3 / QUAD):
-      0. Remover pontos inválidos/próximos e aplicar ROI.
-      1. Superfície da estrada: RANSAC de plano com o corredor central, refinado
-         por mínimos quadrados e, opcionalmente, quádrica. Se a quádrica se afastar
-         demasiado do plano (extrapolação), volta ao plano.
-      2. dz = altura de cada ponto acima dessa superfície.
-      3. Candidatos a estrada: dz pequeno. Candidatos a solo: janela de dz mais larga
-         (apanha o passeio a ~10-15 cm).
-      4. Por anel, a estrada é o troço contínuo de candidatos que contém o eixo do
-         veículo. O que está para lá do lancil fica de fora da estrada, mas continua
-         a ser solo.
-    """
-
     def __init__(self):
-        super().__init__('segmentacao_solo')
-
-        self.declare_parameter('alcance', 20.0)         # m, ROI em x e y
-        self.declare_parameter('z_candidatos', 0.6)     # |z| máx. dos pontos usados no ajuste
-        self.declare_parameter('dz_acima', 0.05)        # m acima da superfície ainda é estrada
-        self.declare_parameter('dz_abaixo', 0.12)       # m abaixo da superfície ainda é estrada
-        self.declare_parameter('dz_solo_acima', 0.35)   # m acima da superfície ainda é solo (passeio)
-        self.declare_parameter('lacuna_max', 0.5)       # m, salto máx. entre pontos consecutivos do anel
-        self.declare_parameter('semente_y_max', 2.0)    # m, distância máx. ao eixo do veículo
-        self.declare_parameter('passo_elevacao', 2.0)   # graus (só se a nuvem não tiver campo 'ring')
-        self.declare_parameter('continuidade_por_anel', True)
-        self.declare_parameter('ransac_iter', 150)
-        self.declare_parameter('ransac_tol', 0.03)      # m
-        self.declare_parameter('inclinacao_max', 0.15)  # declive máx. do plano (15 % ~ 8.5 graus)
-        self.declare_parameter('usar_quadrica', True)
-        self.declare_parameter('desvio_quadrica_max', 0.25)  # m, máx. diferença quádrica-plano
-        # Pré-processamento (distância no sensor; ROI em base_footprint)
-        self.declare_parameter('distancia_min', 0.5)
-        self.declare_parameter('ativar_roi', True)
-        self.declare_parameter('x_min', -25.0)
-        self.declare_parameter('x_max', 5.0)
-        self.declare_parameter('y_min', -8.0)
-        self.declare_parameter('y_max', 8.0)
-        self.declare_parameter('z_min', -1.0)
-        self.declare_parameter('z_max', 3.0)
-        # Caixa do próprio veículo (em base_footprint): pontos lá dentro são descartados
-        self.declare_parameter('excluir_veiculo', True)
-        self.declare_parameter('veiculo_x_min', -1.4)
-        self.declare_parameter('veiculo_x_max', 1.4)
-        self.declare_parameter('veiculo_y_min', -0.9)   # lado direito
-        self.declare_parameter('veiculo_y_max', 0.9)    # lado esquerdo
-        self.declare_parameter('veiculo_z_min', -0.3)
-        self.declare_parameter('veiculo_z_max', 2.0)    # tem de cobrir a instalação do tejadilho
+        # Os parâmetros vêm todos do params.yaml.
+        super().__init__('segmentacao_solo', automatically_declare_parameters_from_overrides=True)
+        if not self.parametros():
+            raise ValueError('Sem parametros: lancar com --ros-args --params-file params.yaml')
 
         self.rng = np.random.default_rng(42)
-
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
-        self.referencial = 'base_footprint'
-
-        self.pub_estrada = self.create_publisher(PointCloud2, '/percecao/estrada', 10)
-        self.pub_solo = self.create_publisher(PointCloud2, '/percecao/solo', 10)
-        self.pub_obst = self.create_publisher(PointCloud2, '/percecao/obstaculos', 10)
-        self.pub_filtrada = self.create_publisher(PointCloud2, '/percecao/nuvem_filtrada', 10)
-
-        self.subscritor = self.create_subscription(
-            PointCloud2, '/velodyne_points', self.processar_nuvem, qos_profile_sensor_data
-        )
-
+        self.pubs = {n: self.create_publisher(PointCloud2, f'/percecao/{n}', 10) for n in SAIDAS}
+        self.create_subscription(PointCloud2, '/velodyne_points', self.processar_nuvem,
+                                 qos_profile_sensor_data)
         self.contador = 0
         self.avisou_tf = False
         self.avisou_ring = False
         self.coef_anterior = None
-
         self.get_logger().info('Segmentacao iniciada. A aguardar nuvens e TF...')
 
-    def p(self, nome):
-        return self.get_parameter(nome).value
+    def parametros(self):
+        return {nome: par.value for nome, par in self.get_parameters_by_prefix('').items()}
 
-    # ------------------------------------------------------------------
-    # Utilitários
-    # ------------------------------------------------------------------
-    @staticmethod
-    def matriz_rotacao(q):
-        x, y, z, w = q.x, q.y, q.z, q.w
-        norma = np.sqrt(x*x + y*y + z*z + w*w)
-        if norma == 0:
-            raise ValueError('Quaternion com norma zero')
-        x, y, z, w = x/norma, y/norma, z/norma, w/norma
-        return np.array([
-            [1 - 2*(y*y + z*z), 2*(x*y - z*w), 2*(x*z + y*w)],
-            [2*(x*y + z*w), 1 - 2*(x*x + z*z), 2*(y*z - x*w)],
-            [2*(x*z - y*w), 2*(y*z + x*w), 1 - 2*(x*x + y*y)]
-        ], dtype=np.float64)
-
-    @staticmethod
-    def _base(x, y, alcance):
-        """z = c0 + c1 x + c2 y + c3 x² + c4 y² + c5 xy (coordenadas normalizadas)."""
-        xn, yn = x / alcance, y / alcance
-        return np.column_stack([np.ones_like(xn), xn, yn, xn*xn, yn*yn, xn*yn])
-
-    # ------------------------------------------------------------------
-    # 1. Superfície da estrada
-    # ------------------------------------------------------------------
-    def ajustar_superficie(self, pontos, alcance, z_cand):
-        roi = (
-            (np.abs(pontos[:, 0]) < alcance) &
-            (np.abs(pontos[:, 1]) < alcance) &
-            (np.abs(pontos[:, 2]) < z_cand)
-        )
-        pr = pontos[roi]
-
-        # O veículo está na estrada: o corredor central serve de semente.
-        corredor = pr[np.abs(pr[:, 1]) < self.p('semente_y_max')]
-        n = len(corredor)
-        if n < 50:
-            return None
-
-        # --- RANSAC de plano z = c0 + c1 xn + c2 yn ---------------------
-        A = self._base(corredor[:, 0], corredor[:, 1], alcance)[:, :3]
-        z = corredor[:, 2]
-        tol = float(self.p('ransac_tol'))
-        decl_max = float(self.p('inclinacao_max'))
-
-        melhor_sel, melhor_n = None, 0
-        for _ in range(int(self.p('ransac_iter'))):
-            i = self.rng.choice(n, 3, replace=False)
+    def obter_tf(self, msg):
+        """TF no instante da nuvem; reserva: a última disponível (bags / relógios desfasados)."""
+        for instante in (Time.from_msg(msg.header.stamp), Time()):
             try:
-                c = np.linalg.solve(A[i], z[i])
-            except np.linalg.LinAlgError:
-                continue
-            # declive em unidades físicas = coef / alcance
-            if abs(c[1]) / alcance > decl_max or abs(c[2]) / alcance > decl_max:
-                continue
-            sel = np.abs(z - A @ c) < tol
-            k = int(np.count_nonzero(sel))
-            if k > melhor_n:
-                melhor_n, melhor_sel = k, sel
-
-        if melhor_sel is None or melhor_n < 30:
-            return None
-
-        coef3 = np.linalg.lstsq(A[melhor_sel], z[melhor_sel], rcond=None)[0]
-        coef6 = np.concatenate([coef3, np.zeros(3)])
-
-        if not self.p('usar_quadrica'):
-            return coef6
-
-        # --- Refinar para quádrica com toda a ROI -----------------------
-        D = self._base(pr[:, 0], pr[:, 1], alcance)
-        c6 = coef6.copy()
-        reg = np.diag([0.0, 0.0, 0.0, 1.0, 1.0, 1.0])
-        try:
-            for _ in range(3):
-                res = pr[:, 2] - D @ c6
-                sel = np.abs(res) < 0.05
-                m = int(np.count_nonzero(sel))
-                if m < 100:
-                    return coef6
-                Ds = D[sel]
-                M = Ds.T @ Ds + 1e-3 * m * reg
-                c6 = np.linalg.solve(M, Ds.T @ pr[sel, 2])
-        except np.linalg.LinAlgError:
-            return coef6
-
-        # Travão de segurança: a quádrica não pode afastar-se muito do plano
-        # nos pontos que a suportam (evita curvar nos extremos da ROI).
-        desvio = np.abs(D[sel] @ (c6 - coef6)).max()
-        if desvio > float(self.p('desvio_quadrica_max')):
-            return coef6
-        return c6
-
-    # ------------------------------------------------------------------
-    # 2. Troço contínuo de estrada em cada anel
-    # ------------------------------------------------------------------
-    def estrada_por_anel(self, pontos, anel, candidato, centro):
-        lacuna_max = float(self.p('lacuna_max'))
-        semente_y_max = float(self.p('semente_y_max'))
-        mascara = np.zeros(len(pontos), dtype=bool)
-
-        dx = pontos[:, 0] - centro[0]
-        dy = pontos[:, 1] - centro[1]
-        angulo = np.arctan2(dy, np.abs(dx))
-
-        for r in np.unique(anel):
-            no_anel = anel == r
-            for frente in (True, False):
-                sel = no_anel & ((dx > 0) if frente else (dx <= 0))
-                idx = np.flatnonzero(sel)
-                if len(idx) < 5:
-                    continue
-
-                idx = idx[np.argsort(angulo[idx])]
-                idx_c = idx[candidato[idx]]
-                if len(idx_c) < 5:
-                    continue
-
-                xy = pontos[idx_c, :2]
-                salto = np.linalg.norm(np.diff(xy, axis=0), axis=1)
-                rotulo = np.concatenate(([0], np.cumsum(salto > lacuna_max)))
-
-                y_eixo = np.abs(pontos[idx_c, 1])
-                k = int(np.argmin(y_eixo))
-                if y_eixo[k] > semente_y_max:
-                    continue
-
-                mascara[idx_c[rotulo == rotulo[k]]] = True
-        return mascara
-
-    # ------------------------------------------------------------------
-    # Callback
-    # ------------------------------------------------------------------
-    def processar_nuvem(self, msg):
-        try:
-            transformacao = self.tf_buffer.lookup_transform(
-                self.referencial, msg.header.frame_id, Time.from_msg(msg.header.stamp)
-            )
-        except TransformException:
-            try:  # reserva: última TF disponível (útil com bags / relógios desfasados)
-                transformacao = self.tf_buffer.lookup_transform(
-                    self.referencial, msg.header.frame_id, Time()
-                )
+                tf = self.tf_buffer.lookup_transform(REFERENCIAL, msg.header.frame_id, instante)
+                self.avisou_tf = False
+                return tf
             except TransformException as erro:
-                if not self.avisou_tf:
-                    self.get_logger().warn(f'A aguardar TF: {erro}')
-                    self.avisou_tf = True
-                return
-        self.avisou_tf = False
+                ultimo_erro = erro
+        if not self.avisou_tf:
+            self.get_logger().warn(f'A aguardar TF: {ultimo_erro}')
+            self.avisou_tf = True
+        return None
 
-        alcance = float(self.p('alcance'))
-        z_cand = float(self.p('z_candidatos'))
-        dz_acima = float(self.p('dz_acima'))
-        dz_abaixo = float(self.p('dz_abaixo'))
-        dz_solo = float(self.p('dz_solo_acima'))
-        passo = float(self.p('passo_elevacao'))
-
-        # --- Leitura (com o anel, se existir) ---------------------------
+    def preparar(self, msg, tf, p):
+        """Nuvem -> (pontos em base_footprint, anel, posição do sensor), já filtrada."""
         tem_ring = any(f.name == 'ring' for f in msg.fields)
-        campos = ['x', 'y', 'z'] + (['ring'] if tem_ring else [])
+        campos = ('x', 'y', 'z') + (('ring',) if tem_ring else ())
         dados = point_cloud2.read_points(msg, field_names=campos, skip_nans=False)
+        pts = np.column_stack([dados[k].reshape(-1) for k in 'xyz']).astype(np.float64)
 
-        pontos = np.column_stack([dados['x'], dados['y'], dados['z']]).astype(np.float64)
-        ok = np.isfinite(pontos).all(axis=1)
-        ok &= np.linalg.norm(np.nan_to_num(pontos), axis=1) > float(self.p('distancia_min'))
-        pontos = pontos[ok]
-        if len(pontos) == 0:
-            return
-
+        ok = np.isfinite(pts).all(axis=1) & (np.linalg.norm(pts, axis=1) > p['distancia_min'])
+        pts = pts[ok]
         if tem_ring:
-            anel = np.asarray(dados['ring'])[ok].astype(np.int32)
+            anel = np.asarray(dados['ring']).reshape(-1)[ok].astype(np.int32)
         else:
             if not self.avisou_ring:
                 self.get_logger().warn("Nuvem sem campo 'ring': a estimar o anel pela elevacao.")
                 self.avisou_ring = True
-            elev = np.degrees(np.arctan2(pontos[:, 2], np.hypot(pontos[:, 0], pontos[:, 1])))
-            anel = np.round(elev / passo).astype(np.int32)
+            anel = anel_por_elevacao(pts, p['passo_elevacao'])
 
-        # --- Transformação para base_footprint --------------------------
-        t = transformacao.transform.translation
-        rotacao = self.matriz_rotacao(transformacao.transform.rotation)
+        t, q = tf.transform.translation, tf.transform.rotation
         translacao = np.array([t.x, t.y, t.z])
-        pontos = pontos @ rotacao.T + translacao
+        rotacao = Rotation.from_quat([q.x, q.y, q.z, q.w]).as_matrix()
+        pts = pts @ rotacao.T + translacao
 
-        # --- Remover o próprio veículo (tejadilho, instalação, carroçaria) -
-        if self.p('excluir_veiculo'):
-            no_veiculo = (
-                (pontos[:, 0] > self.p('veiculo_x_min')) & (pontos[:, 0] < self.p('veiculo_x_max')) &
-                (pontos[:, 1] > self.p('veiculo_y_min')) & (pontos[:, 1] < self.p('veiculo_y_max')) &
-                (pontos[:, 2] > self.p('veiculo_z_min')) & (pontos[:, 2] < self.p('veiculo_z_max'))
-            )
-            pontos, anel = pontos[~no_veiculo], anel[~no_veiculo]
-        if len(pontos) == 0:
+        manter = np.ones(len(pts), dtype=bool)
+        if p['excluir_veiculo']:
+            manter &= ~dentro_caixa(pts, p, 'veiculo_')
+        if p['ativar_roi']:
+            manter &= dentro_caixa(pts, p)
+        return pts[manter], anel[manter], translacao
+
+    def processar_nuvem(self, msg):
+        tf = self.obter_tf(msg)
+        if tf is None:
+            return
+        p = self.parametros()
+        pts, anel, translacao = self.preparar(msg, tf, p)
+        if len(pts) == 0:
             return
 
-        # --- ROI --------------------------------------------------------
-        if self.p('ativar_roi'):
-            m = (
-                (pontos[:, 0] > self.p('x_min')) & (pontos[:, 0] < self.p('x_max')) &
-                (pontos[:, 1] > self.p('y_min')) & (pontos[:, 1] < self.p('y_max')) &
-                (pontos[:, 2] > self.p('z_min')) & (pontos[:, 2] < self.p('z_max'))
-            )
-            pontos, anel = pontos[m], anel[m]
-        if len(pontos) == 0:
-            return
-
-        # --- Segmentação ------------------------------------------------
-        coef = self.ajustar_superficie(pontos, alcance, z_cand)
+        coef = ajustar_superficie(pts, p, self.rng)
         if coef is None:
             coef = self.coef_anterior
-        else:
-            self.coef_anterior = coef
+        self.coef_anterior = coef
 
-        n = len(pontos)
-        m_estrada = np.zeros(n, dtype=bool)
-        m_solo = np.zeros(n, dtype=bool)
+        estrada, solo = segmentar(pts, anel, coef, p, translacao[:2])
 
-        if coef is not None:
-            dz = pontos[:, 2] - self._base(pontos[:, 0], pontos[:, 1], alcance) @ coef
-            dentro = (np.abs(pontos[:, 0]) < alcance) & (np.abs(pontos[:, 1]) < alcance)
-
-            cand_estrada = dentro & (dz > -dz_abaixo) & (dz < dz_acima)
-            if self.p('continuidade_por_anel'):
-                m_estrada = self.estrada_por_anel(pontos, anel, cand_estrada, translacao[:2])
-            else:
-                m_estrada = cand_estrada
-
-            m_solo = (dentro & (dz > -dz_abaixo) & (dz < dz_solo)) | m_estrada
-
-        # --- Publicação -------------------------------------------------
-        cab = Header()
-        cab.stamp = msg.header.stamp
-        cab.frame_id = self.referencial
-
-        def pub(publicador, mascara):
-            publicador.publish(
-                point_cloud2.create_cloud_xyz32(cab, pontos[mascara].astype(np.float32))
-            )
-
-        pub(self.pub_estrada, m_estrada)
-        pub(self.pub_solo, m_solo)
-        pub(self.pub_obst, ~m_solo)
-        pub(self.pub_filtrada, np.ones(n, dtype=bool))
+        cab = Header(stamp=msg.header.stamp, frame_id=REFERENCIAL)
+        mascaras = {'estrada': estrada, 'solo': solo, 'obstaculos': ~solo,
+                    'nuvem_filtrada': slice(None)}
+        for nome, m in mascaras.items():
+            self.pubs[nome].publish(
+                point_cloud2.create_cloud_xyz32(cab, pts[m].astype(np.float32)))
 
         self.contador += 1
         if self.contador % 20 == 0:
             self.get_logger().info(
-                f'Nuvem {self.contador}: {int(m_estrada.sum())} estrada | '
-                f'{int(m_solo.sum())} solo | {int((~m_solo).sum())} obstaculos'
-            )
+                f'Nuvem {self.contador}: {int(estrada.sum())} estrada | '
+                f'{int(solo.sum())} solo | {int((~solo).sum())} obstaculos')
 
 
-def main(args=None):
-    rclpy.init(args=args)
-    node = SegmentacaoSolo()
+def main():
+    rclpy.init()
+    no = None
     try:
-        rclpy.spin(node)
+        no = SegmentacaoSolo()
+        rclpy.spin(no)
     except KeyboardInterrupt:
         pass
     finally:
-        node.destroy_node()
+        if no is not None:
+            no.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
 

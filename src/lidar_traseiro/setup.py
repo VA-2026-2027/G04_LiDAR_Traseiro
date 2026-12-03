@@ -7,6 +7,7 @@ packages=[package_name],
 data_files=[
 ('share/ament_index/resource_index/packages', ['resource/' + package_name]),
 ('share/' + package_name, ['package.xml']),
+('share/' + package_name + '/config',['lidar_traseiro/params.yaml']),
 ],
 install_requires=['setuptools'],
 zip_safe=True,
@@ -18,6 +19,8 @@ entry_points={
     'console_scripts': [
         'segmentacao_solo_obst = lidar_traseiro.segmentacao_solo_obst:main',
         'classificacao_objetos = lidar_traseiro.classificacao_objetos:main',
+        'occupancy_grid = lidar_traseiro.occupancy_grid:main',
+
     ],
 },
 )
