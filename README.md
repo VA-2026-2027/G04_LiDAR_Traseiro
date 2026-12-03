@@ -54,6 +54,7 @@ docker compose run --rm --no-deps rviz \
 docker compose run --rm --no-deps velodyne_driver \
   python3 /ws/src/lidar_traseiro/lidar_traseiro/segmentacao_solo_obst.py \
   --ros-args \
+  --params-file /ws/src/lidar_traseiro/lidar_traseiro/params.yaml \
   -p use_sim_time:=true \
   -p continuidade_por_anel:=true
 ```
@@ -77,7 +78,8 @@ A continuidade por anel permanece ativa para melhorar a distinção entre a estr
 docker compose run --rm --no-deps velodyne_driver \
   python3 /ws/src/lidar_traseiro/lidar_traseiro/classificacao_objetos.py \
   --ros-args \
-  -p use_sim_time:=true \
+  --params-file /ws/src/lidar_traseiro/lidar_traseiro/params.yaml \
+  -p use_sim_time:=true
 ```
 
 Este nó recebe os obstáculos, aplica Voxel Grid, realiza o agrupamento euclidiano e classifica os objetos com base nas suas dimensões geométricas.
@@ -196,11 +198,12 @@ Caso existam containers residuais:
 ```bash
 docker compose down --remove-orphans
 ```
+
 ## 10. Execução rápida (um só comando)
 
 Alternativa aos passos 1 a 5: arranca o modelo, o RViz2, a segmentação, a classificação e a reprodução da gravação com um único comando.
 
-Requisitos: Docker, Docker Compose e ambiente gráfico X11 (`xhost`). Na primeira vez, construir a imagem:
+Requisitos: Docker, Docker Compose e ambiente gráfico X11 (`xhost`). As gravações têm de estar na pasta `data/` do projeto. Na primeira vez, construir a imagem:S
 
 ```bash
 cd ~/VA_TP1_DOCKER

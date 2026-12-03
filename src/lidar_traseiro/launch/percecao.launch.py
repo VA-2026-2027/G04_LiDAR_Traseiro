@@ -21,13 +21,14 @@ def generate_launch_description():
 
         ExecuteProcess(
             cmd=['python3', PASTA + 'segmentacao_solo_obst.py', '--ros-args',
-                '--params-file', PARAMS,'-p', 'use_sim_time:=true', '-p', 'continuidade_por_anel:=true'],
+                 '--params-file', PARAMS,
+                 '-p', 'use_sim_time:=true', '-p', 'continuidade_por_anel:=true'],
             output='screen'),
 
         ExecuteProcess(
             cmd=['python3', PASTA + 'classificacao_objetos.py', '--ros-args',
-                    '--params-file', PARAMS,
-                    '-p', 'use_sim_time:=true'],
+                 '--params-file', PARAMS,
+                 '-p', 'use_sim_time:=true'],
             output='screen'),
 
         ExecuteProcess(
