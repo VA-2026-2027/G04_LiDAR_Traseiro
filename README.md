@@ -196,3 +196,29 @@ Caso existam containers residuais:
 ```bash
 docker compose down --remove-orphans
 ```
+## 10. Execução rápida (um só comando)
+
+Alternativa aos passos 1 a 5: arranca o modelo, o RViz2, a segmentação, a classificação e a reprodução da gravação com um único comando.
+
+Requisitos: Docker, Docker Compose e ambiente gráfico X11 (`xhost`). Na primeira vez, construir a imagem:
+
+```bash
+cd ~/VA_TP1_DOCKER
+docker compose build
+```
+
+Correr com a gravação por defeito:
+
+```bash
+bash correr.sh
+```
+
+Correr com outra gravação (caminho dentro do container, em `/data`):
+
+```bash
+bash correr.sh /data/g00_velodyne_20261119_113314_teste
+```
+
+Os parâmetros dos nós estão em `src/lidar_traseiro/lidar_traseiro/params.yaml` e em `src/lidar_traseiro/launch/percecao.launch.py`.
+
+`Ctrl + C` termina tudo e remove os containers.
