@@ -35,8 +35,8 @@ O processamento é realizado offline, a partir de gravações no formato MCAP, u
 Clonar o repositório e construir a imagem Docker:
 
 ```bash
-git clone https://github.com/x4n4/VA_TP1_DOCKER.git
-cd VA_TP1_DOCKER
+git clone https://github.com/x4n4/G04_LiDAR_Traseiro.git
+cd G04_LiDAR_Traseiro
 docker compose --profile velodyne build
 ```
 
