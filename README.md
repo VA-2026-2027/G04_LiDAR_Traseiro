@@ -1,166 +1,78 @@
 # Visualização e perceção LiDAR do ATLASCAR2
 
-Este procedimento permite visualizar o modelo 3D do ATLASCAR2, reproduzir os dados LiDAR gravados num ficheiro MCAP, segmentar a estrada e o solo, detetar obstáculos e classificar peões e veículos, utilizando Docker, ROS 2 Jazzy e RViz2.
+**Veículos Autónomos 2026/2027 · Grupo 04**
 
-**Antes de começar**, entrar na pasta do projeto:
+Alexandra Alves (112998) · Nuno Loureiro (130645)
 
-```bash
-cd ~/VA_TP1_DOCKER
-```
+## Introdução
 
-> **Importante:** executar cada comando num terminal diferente, a partir da pasta do projeto, e manter os terminais abertos durante a execução.
+Este projeto tem como objetivo a perceção do ambiente na região traseira do ATLASCAR2, utilizando o sensor LiDAR Velodyne Puck VLP-16.
 
-## 1. Carregar o modelo 3D do ATLASCAR2
+O processamento é realizado offline, a partir de gravações no formato MCAP, utilizando Docker, ROS 2 Jazzy e Python. Os resultados são visualizados no RViz2.
 
-**Terminal 1**
+## Objetivos
 
-Processar o ficheiro Xacro e iniciar o `robot_state_publisher`, responsável pelo modelo do veículo e pelas transformações TF.
+- Segmentação da estrada e do solo.
+- Deteção e agrupamento de obstáculos.
+- Classificação de peões e veículos.
+- Estimação da posição, dimensões e distância dos objetos.
+- Visualização dos resultados no RViz2.
 
-```bash
-docker compose run --rm --no-deps velodyne_driver \
-  bash -c '
-    set -e
+## Demonstração
 
-    {
-      printf "/**:\n  ros__parameters:\n    use_sim_time: true\n    robot_description: |\n"
+[![Vídeo de demonstração](https://img.youtube.com/vi/02sa6vlGnVQ/0.jpg)](https://youtu.be/02sa6vlGnVQ)
 
-      xacro /ws/models/atlascar2_visual.urdf.xacro | sed "s/^/      /"
+## Instruções de execução
 
-    } > /tmp/atlascar2_params.yaml
+### 1. Requisitos
 
-    exec ros2 run robot_state_publisher robot_state_publisher \
-      --ros-args \
-      --params-file /tmp/atlascar2_params.yaml
-  '
-```
+- Docker e Docker Compose.
+- Ambiente gráfico X11 (`xhost`).
+- Gravações MCAP na pasta `data/` do projeto.
 
-## 2. Abrir o RViz2
+### 2. Instalação
 
-**Terminal 2**
-
-Iniciar o RViz2 com a configuração previamente guardada:
+Clonar o repositório e construir a imagem Docker:
 
 ```bash
-docker compose run --rm --no-deps rviz \
-  rviz2 -d /ws/rviz/RVIZ_VELODYNE_VA.rviz \
-  --ros-args -p use_sim_time:=true
+git clone https://github.com/x4n4/VA_TP1_DOCKER.git
+cd VA_TP1_DOCKER
+docker compose --profile velodyne build
 ```
 
-## 3. Iniciar a segmentação da estrada, do solo e dos obstáculos
+### 3. Execução
 
-**Terminal 3**
+Executar o sistema com a gravação por defeito:
 
 ```bash
-docker compose run --rm --no-deps velodyne_driver \
-  python3 /ws/src/lidar_traseiro/lidar_traseiro/segmentacao_solo_obst.py \
-  --ros-args \
-  --params-file /ws/src/lidar_traseiro/lidar_traseiro/params.yaml \
-  -p use_sim_time:=true \
-  -p continuidade_por_anel:=true
+bash run.sh
 ```
 
-Este nó realiza o pré-processamento da nuvem de pontos, a remoção dos pontos do próprio veículo, a estimação da superfície da estrada e a separação do solo e dos obstáculos.
-
-A continuidade por anel permanece ativa para melhorar a distinção entre a estrada e o passeio.
-
-| Tópico | Descrição |
-|---|---|
-| `/percecao/nuvem_filtrada` | Nuvem após pré-processamento |
-| `/percecao/estrada` | Pontos da estrada |
-| `/percecao/solo` | Pontos do solo |
-| `/percecao/obstaculos` | Pontos dos obstáculos |
-
-## 4. Iniciar a classificação de peões e veículos
-
-**Terminal 4**
+Para utilizar outra gravação:
 
 ```bash
-docker compose run --rm --no-deps velodyne_driver \
-  python3 /ws/src/lidar_traseiro/lidar_traseiro/classificacao_objetos.py \
-  --ros-args \
-  --params-file /ws/src/lidar_traseiro/lidar_traseiro/params.yaml \
-  -p use_sim_time:=true
+bash run.sh /data/g00_velodyne_20261119_113314_teste
 ```
 
-Este nó recebe os obstáculos, aplica Voxel Grid, realiza o agrupamento euclidiano e classifica os objetos com base nas suas dimensões geométricas.
+O script inicia automaticamente:
 
-| Tópico | Descrição |
-|---|---|
-| `/percecao/classificacao_markers` | Caixas delimitadoras e etiquetas |
-| `/percecao/classificacao` | Informação dos objetos em formato JSON |
+- Modelo 3D do ATLASCAR2 e transformações TF.
+- Segmentação da estrada, do solo e dos obstáculos.
+- Agrupamento e classificação de peões e veículos.
+- Visualização no RViz2.
+- Reprodução dos dados LiDAR.
 
-As caixas vermelhas representam peões e as caixas azuis representam veículos.
+### 4. Terminar a execução
 
-## 5. Reproduzir os dados LiDAR
+Utilizar `Ctrl + C` para terminar a execução.
 
-**Terminal 5**
+Caso existam containers residuais:
 
 ```bash
-docker compose run --rm --no-deps velodyne_driver \
-  ros2 bag play /data/g00_velodyne_20261119_110805_teste \
-  --topics /velodyne_points \
-  --clock \
-  --loop \
-  --rate 1.0
+docker compose down --remove-orphans
 ```
 
-Alternativamente, utilizar a segunda gravação:
-
-```bash
-docker compose run --rm --no-deps velodyne_driver \
-  ros2 bag play /data/g00_velodyne_20261119_113314_teste \
-  --topics /velodyne_points \
-  --clock \
-  --loop \
-  --rate 1.0
-```
-
-| Opção | Função |
-|---|---|
-| `--topics /velodyne_points` | Reproduz apenas a nuvem de pontos Velodyne |
-| `--clock` | Publica o tempo simulado |
-| `--loop` | Reinicia automaticamente a reprodução |
-| `--rate 1.0` | Velocidade original |
-| `--rate 0.5` | Metade da velocidade original |
-
-## 6. Verificar a visualização no RViz2
-
-| Elemento | Configuração |
-|---|---|
-| Fixed Frame | `base_footprint` |
-| RobotModel | `/robot_description` |
-| Grid | `base_footprint` |
-| TF | Ativo |
-| Frame Rate | 15 FPS |
-
-### Displays disponíveis
-
-| Tipo | Tópico | Cor sugerida |
-|---|---|---|
-| PointCloud2 | `/velodyne_points` | Branco |
-| PointCloud2 | `/percecao/nuvem_filtrada` | Cinzento |
-| PointCloud2 | `/percecao/estrada` | Verde |
-| PointCloud2 | `/percecao/solo` | Castanho |
-| PointCloud2 | `/percecao/obstaculos` | Vermelho |
-| MarkerArray | `/percecao/classificacao_markers` | Automática |
-
-Para melhorar o desempenho, manter ativos apenas os displays necessários.
-
-**Atenção:** não iniciar o serviço `velodyne_tf`, uma vez que o `robot_state_publisher` já publica a transformação entre o veículo e o Velodyne.
-
-## 7. Verificar o desempenho
-
-Num terminal do computador anfitrião:
-
-```bash
-docker stats
-```
-
-O nó de classificação apresenta automaticamente estatísticas de processamento a cada 100 frames.
-
-Considerando a frequência aproximada de 20 Hz da gravação, pretende-se manter o tempo de processamento de cada nó abaixo dos 50 ms por frame.
-
-## 8. Arquitetura do sistema
+## Arquitetura do sistema
 
 ```text
               Gravação MCAP
@@ -187,41 +99,51 @@ Considerando a frequência aproximada de 20 Hz da gravação, pretende-se manter
                              RViz2
 ```
 
-A classificação é realizada frame a frame, sem recurso a odometria ou seguimento temporal de objetos. A deteção depende das dimensões observadas pelo LiDAR, podendo ocorrer falsos positivos ou falhas de classificação.
+O nó de segmentação realiza o pré-processamento da nuvem de pontos, a estimação da superfície da estrada e a separação do solo e dos obstáculos.
 
-## 9. Terminar a execução
+O nó de classificação utiliza Voxel Grid, agrupamento euclidiano e PCA para identificar e caracterizar os objetos detetados.
 
-Para terminar a execução, utilizar `Ctrl + C` nos respetivos terminais.
+## Tópicos ROS 2
 
-Caso existam containers residuais:
+| Tópico | Descrição |
+|---|---|
+| `/velodyne_points` | Nuvem de pontos original |
+| `/percecao/nuvem_filtrada` | Nuvem após pré-processamento |
+| `/percecao/estrada` | Pontos da estrada |
+| `/percecao/solo` | Pontos do solo |
+| `/percecao/obstaculos` | Pontos dos obstáculos |
+| `/percecao/classificacao_markers` | Caixas envolventes e etiquetas |
+| `/percecao/classificacao` | Informação dos objetos em JSON |
 
-```bash
-docker compose down --remove-orphans
-```
+## Configuração
 
-## 10. Execução rápida (um só comando)
+Os parâmetros de processamento podem ser alterados nos seguintes ficheiros:
 
-Alternativa aos passos 1 a 5: arranca o modelo, o RViz2, a segmentação, a classificação e a reprodução da gravação com um único comando.
+- `src/lidar_traseiro/lidar_traseiro/params.yaml`
+- `src/lidar_traseiro/launch/percecao.launch.py`
 
-Requisitos: Docker, Docker Compose e ambiente gráfico X11 (`xhost`). As gravações têm de estar na pasta `data/` do projeto. Na primeira vez, construir a imagem:
-
-```bash
-cd ~/VA_TP1_DOCKER
-docker compose --profile velodyne build
-```
-
-Correr com a gravação por defeito:
-
-```bash
-bash run.sh
-```
-
-Correr com outra gravação (caminho dentro do container, em `/data`):
+Para monitorizar a utilização dos recursos computacionais:
 
 ```bash
-bash run.sh /data/g00_velodyne_20261119_113314_teste
+docker stats
 ```
 
-Os parâmetros dos nós estão em `src/lidar_traseiro/lidar_traseiro/params.yaml` e em `src/lidar_traseiro/launch/percecao.launch.py`.
+## Limitações
 
-`Ctrl + C` termina tudo e remove os containers.
+A classificação é realizada frame a frame, com base nas características geométricas dos objetos, sem seguimento temporal.
+
+A reduzida densidade de pontos, a distância ao sensor e as oclusões podem originar falsas deteções ou falhas de classificação.
+
+## Trabalho futuro
+
+- Seguimento temporal de objetos.
+- Estimação da velocidade relativa.
+- Alertas de proximidade e risco de colisão.
+- Planeamento de manobras de estacionamento.
+- Confirmação visual das deteções através de uma câmara.
+
+## Documentação
+
+- [Relatório do projeto](docs/VA_Percecao_traseira.pdf)
+- [Apresentação do projeto](docs/Apresentacao_VA_Percecao_Traseira.pdf)
+
